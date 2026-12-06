@@ -10,6 +10,8 @@
     "check:clean": "tsx scripts/check-clean.ts",
     "check:repo": "tsx scripts/check-repo.ts",
     "check:gate": "tsx scripts/check-gate.ts",
+    "check:tab": "tsx scripts/check-tab.ts",
+    "browser:setup": "bash scripts/browser-setup.sh",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0"
@@ -30,6 +32,7 @@
     "@types/react": "^18.3.17",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "^1.65.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.5"
   }

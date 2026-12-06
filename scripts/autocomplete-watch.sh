@@ -7,8 +7,12 @@
 # in, so that file ($CLI_ENV) is watched alongside this project's own .env; a key
 # added by hand is picked up too. When a key appears that has not been applied
 # yet — compared by fingerprint with $STAMP — the script rewrites .env (key plus
-# the approved website origin, server-only, no VITE_ prefix) and restarts the
-# console on that origin.
+# the approved website origin, server-only, no VITE_ prefix), restarts the
+# console on that origin, and then proves the editor with scripts/check-tab.ts:
+# a real suggestion has to arrive over the network and one Tab has to accept it.
+#
+# The proof drives its own Chromium out of .browser/ (provisioned on first run by
+# scripts/browser-setup.sh); nothing is expected in /tmp.
 #
 # The key itself is never printed: the log holds only its length and a short
 # hash of it.
@@ -18,6 +22,8 @@
 #   ORIGIN     approved frontend origin   (default http://localhost:3000)
 #   STATE_DIR  log/fingerprint/console output
 #              (default ${TMPDIR:-/tmp}/autocomplete-watch)
+#   TAB_CHECK_PASSWORD  the operator password, so the check can sign in
+#              (unset = the check reports that it could not sign in)
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -50,6 +56,24 @@ merge_env() {
 
 listening_pid() {
   ss -lptn "sport = :$1" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1
+}
+
+run_tab_check() {
+  if [ ! -d "$ROOT/.browser/browsers" ]; then
+    say "no browser yet — provisioning one (first run only, see $LOG)"
+    ( cd "$ROOT" && npm run --silent browser:setup >>"$LOG" 2>&1 ) || say "browser setup failed; the check will say why"
+  fi
+  say "proving the editor: real suggestion, then one Tab"
+  ( cd "$ROOT" && OUT_DIR="$STATE_DIR/tab-check" npm run --silent check:tab >>"$LOG" 2>&1 )
+  local code=$?
+  if [ "$code" -eq 0 ]; then
+    say "verified: suggestion shown, one Tab accepted the word"
+  elif [ "$code" -eq 2 ]; then
+    say "tab check could not run (no browser or no operator password) — see $STATE_DIR/tab-check/result.json"
+  else
+    say "tab check failed (exit $code) — see $STATE_DIR/tab-check/result.json"
+  fi
+  return "$code"
 }
 
 restart_console() {
@@ -89,7 +113,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
       if merge_env "$key"; then
         say "merged into $APP_ENV"
         printf '%s' "$fp" >"$STAMP"
-        restart_console && { say "DONE: key applied"; exit 0; }
+        restart_console && run_tab_check && { say "DONE: key applied and the editor accepted a suggestion with Tab"; exit 0; }
       else
         say "could not rewrite $APP_ENV"
       fi
