@@ -12,7 +12,8 @@
 # a real suggestion has to arrive over the network and one Tab has to accept it.
 #
 # The proof drives its own Chromium out of .browser/ (provisioned on first run by
-# scripts/browser-setup.sh); nothing is expected in /tmp.
+# scripts/browser-setup.sh, which also unpacks the font Chromium needs to accept
+# keystrokes); nothing is expected in /tmp.
 #
 # The key itself is never printed: the log holds only its length and a short
 # hash of it.
@@ -59,8 +60,8 @@ listening_pid() {
 }
 
 run_tab_check() {
-  if [ ! -d "$ROOT/.browser/browsers" ]; then
-    say "no browser yet — provisioning one (first run only, see $LOG)"
+  if [ ! -d "$ROOT/.browser/browsers" ] || [ ! -f "$ROOT/.browser/fonts.conf" ]; then
+    say "browser or fonts missing — provisioning them (first run only, see $LOG)"
     ( cd "$ROOT" && npm run --silent browser:setup >>"$LOG" 2>&1 ) || say "browser setup failed; the check will say why"
   fi
   say "proving the editor: real suggestion, then one Tab"

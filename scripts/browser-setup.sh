@@ -3,10 +3,16 @@
 #
 #   scripts/browser-setup.sh
 #
-# Playwright downloads the browser build itself. Its shared libraries are fetched
-# as .deb files with `apt-get download` into a private directory tree and
-# unpacked with dpkg-deb -x, so nothing here needs root or touches the system
-# package database — a container without sudo can still run the check.
+# Playwright downloads the browser build itself. Its shared libraries and a
+# font are fetched as .deb files with `apt-get download` into a private
+# directory tree and unpacked with dpkg-deb -x, so nothing here needs root or
+# touches the system package database — a container without sudo can still run
+# the check.
+#
+# The font matters: with no font at all, Chromium's renderer inserts the first
+# typed character and silently drops the rest, so per-character typing looks
+# broken and screenshots show empty boxes. $BASE/fonts.conf points fontconfig at
+# the unpacked font; scripts/check-tab.ts loads it.
 #
 # The library step repeats: each round reads what `ldd` still cannot find, maps
 # those sonames to the packages that ship them, and fetches them. That way the
@@ -123,10 +129,6 @@ CHROME=$(chrome_bin)
 [ -n "$CHROME" ] || { say "no chrome binary under $BROWSERS"; exit 1; }
 say "chrome: $CHROME"
 
-if [ -z "$(missing_libs "$CHROME")" ]; then
-  say "shared libraries: already satisfied"
-  exit 0
-fi
 
 # apt without root: every mutable path points inside .browser/apt.
 APT_OPTS=(
@@ -147,6 +149,9 @@ say "reading $CODENAME package lists…"
 apt-get "${APT_OPTS[@]}" update >/dev/null 2>&1 || say "apt update had a problem; using whatever is cached"
 
 previous=""
+if [ -z "$(missing_libs "$CHROME")" ]; then
+  say "shared libraries: already satisfied from $LIBS"
+fi
 for round in 1 2 3 4; do
   missing=$(missing_libs "$CHROME")
   [ -z "$missing" ] && break
@@ -184,3 +189,31 @@ if [ -n "$left" ]; then
   exit 1
 fi
 say "shared libraries: satisfied from $LIBS"
+
+# Chromium needs one real font before it will accept keystrokes past the first,
+# and fontconfig needs a config file that points at it (this container ships
+# neither /usr/share/fonts nor fc-cache).
+FONTS=$LIBS/usr/share/fonts
+FONTS_CONF=$BASE/fonts.conf
+if [ -f "$FONTS_CONF" ] && [ -n "$(find "$FONTS" -name '*.ttf' -print -quit 2>/dev/null)" ]; then
+  say "fonts: already satisfied from $FONTS"
+  exit 0
+fi
+say "fetching fonts (without one Chromium drops all keystrokes after the first)…"
+( cd "$APT/dl" && apt-get "${APT_OPTS[@]}" -o "Dir::Cache::archives=$APT/dl" download fonts-dejavu-core >/dev/null 2>&1 ) ||
+  { say "could not fetch fonts-dejavu-core — is the network reachable?"; exit 1; }
+for deb in "$APT/dl"/*.deb; do
+  [ -e "$deb" ] || continue
+  dpkg-deb -x "$deb" "$LIBS" 2>/dev/null
+done
+[ -n "$(find "$FONTS" -name '*.ttf' -print -quit 2>/dev/null)" ] || { say "no font files landed in $FONTS"; exit 1; }
+mkdir -p "$BASE/font-cache" || exit 1
+cat >"$FONTS_CONF" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>$FONTS</dir>
+  <cachedir>$BASE/font-cache</cachedir>
+</fontconfig>
+EOF
+say "fonts: satisfied from $FONTS (config: $FONTS_CONF)"

@@ -40,8 +40,14 @@ const libDirs = [
 if (libDirs.length) {
   process.env.LD_LIBRARY_PATH = [...libDirs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":");
 }
-const fontDir = path.join(ROOT, ".browser", "libs", "etc", "fonts");
-if (fs.existsSync(fontDir) && !process.env.FONTCONFIG_PATH) process.env.FONTCONFIG_PATH = fontDir;
+// Without a font, Chromium inserts the first typed character and silently drops
+// every one after it. scripts/browser-setup.sh unpacks one and writes this
+// config; fontconfig reads FONTCONFIG_FILE before any of its own defaults.
+const fontConf = path.join(ROOT, ".browser", "fonts.conf");
+if (fs.existsSync(fontConf)) {
+  process.env.FONTCONFIG_FILE ??= fontConf;
+  process.env.FONTCONFIG_PATH ??= path.dirname(fontConf);
+}
 
 type Result = {
   at: string;
@@ -209,32 +215,31 @@ async function main(): Promise<void> {
 
     await box.scrollIntoViewIfNeeded();
     await box.click();
+    // A click lands the caret wherever it hits the text. Put it at the end of
+    // the draft with the keyboard, the way a person would, and prove it is there.
+    await page.keyboard.press("Control+End");
     const before = await box.inputValue();
-
-    // Per-character typing is unreliable in a headless container (key presses
-    // can arrive out of order and the caret ends up mid-draft), so the trigger
-    // goes in through the editing pipeline in one step: set the value, put the
-    // caret at the end, fire the input event. The textarea's own onChange runs,
-    // exactly as it does for a paste.
-    result.stage = "type";
-    await box.evaluate((el, tail) => {
+    const caretAtEnd = await box.evaluate((el) => {
       const area = el as HTMLTextAreaElement;
-      const next = `${area.value}${tail}`;
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-      area.focus();
-      setter?.call(area, next);
-      area.setSelectionRange(next.length, next.length);
-      area.dispatchEvent(new Event("input", { bubbles: true }));
-    }, TAIL);
-    await page.waitForFunction(
-      (expected) => {
-        const el = document.querySelector("textarea.proposal-edit") as HTMLTextAreaElement | null;
-        return !!el && el.value.length === expected && el.selectionStart === el.value.length;
-      },
-      before.length + TAIL.length,
-      { timeout: 5_000 },
-    );
+      return area.selectionStart === area.value.length && area.selectionEnd === area.value.length;
+    });
+    if (!caretAtEnd) stop(1, { stage: "type", error: "could not move the caret to the end of the draft" });
+
+    // Type the trigger one key at a time, like a person does. The caret must
+    // stay at the end of the draft: the SDK only asks for a suggestion when the
+    // draft ends in a space and the caret is there (triggerMode "space").
+    result.stage = "type";
+    await box.pressSequentially(TAIL, { delay: 40 });
     const typed = await box.inputValue();
+    if (typed !== `${before}${TAIL}`) {
+      stop(1, {
+        stage: "type",
+        error: `typed text did not land: expected ${before.length + TAIL.length} characters, got ${typed.length}`,
+        hint: "missing characters mean the browser has no font — run npm run browser:setup, then rerun",
+        before: before.length,
+        typed: typed.length,
+      });
+    }
 
     result.stage = "suggestion";
     await page.waitForFunction(
