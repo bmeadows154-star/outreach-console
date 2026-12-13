@@ -18,8 +18,8 @@
 # those sonames to the packages that ship them, and fetches them. That way the
 # dependencies of the dependencies arrive without anyone maintaining a closure.
 #
-# Re-running is cheap: an unpacked browser is reused, and once `ldd` is clean the
-# script exits immediately.
+# Re-running is cheap and safe: an unpacked browser, library and font are reused,
+# and the script exits at once when all three are in place.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -121,14 +121,23 @@ mkdir -p "$BROWSERS" "$LIBS" "$APT/lists/partial" "$APT/archives/partial" "$APT/
 if [ -z "$(chrome_bin)" ]; then
   say "downloading chromium (the only large download)…"
   PLAYWRIGHT_BROWSERS_PATH=$BROWSERS npx --yes playwright install chromium || {
-    say "playwright install failed — is the network reachable?"
+    say "chromium download failed — check the network, then run npm run browser:setup again"
     exit 1
   }
 fi
 CHROME=$(chrome_bin)
-[ -n "$CHROME" ] || { say "no chrome binary under $BROWSERS"; exit 1; }
+[ -n "$CHROME" ] || { say "no chrome binary under $BROWSERS — run npm run browser:setup again"; exit 1; }
 say "chrome: $CHROME"
 
+FONTS=$LIBS/usr/share/fonts
+FONTS_CONF=$BASE/fonts.conf
+have_libs() { [ -z "$(missing_libs "$CHROME")" ]; }
+have_fonts() { [ -f "$FONTS_CONF" ] && [ -n "$(find "$FONTS" -name '*.ttf' -print -quit 2>/dev/null)" ]; }
+
+if have_libs && have_fonts; then
+  say "shared libraries and font: already in $LIBS — nothing to do"
+  exit 0
+fi
 
 # apt without root: every mutable path points inside .browser/apt.
 APT_OPTS=(
@@ -149,9 +158,6 @@ say "reading $CODENAME package lists…"
 apt-get "${APT_OPTS[@]}" update >/dev/null 2>&1 || say "apt update had a problem; using whatever is cached"
 
 previous=""
-if [ -z "$(missing_libs "$CHROME")" ]; then
-  say "shared libraries: already satisfied from $LIBS"
-fi
 for round in 1 2 3 4; do
   missing=$(missing_libs "$CHROME")
   [ -z "$missing" ] && break
@@ -170,12 +176,12 @@ for round in 1 2 3 4; do
   done
   say "round $round: missing$(printf ' %s' $missing)"
   if [ -z "${want// /}" ]; then
-    say "no known package ships:$unknown — install those with your system package manager"
+    say "no known package ships:$unknown — install those packages with apt as root, then run npm run browser:setup again"
     break
   fi
   for package in $(printf '%s\n' $want | sort -u); do
     ( cd "$APT/dl" && apt-get "${APT_OPTS[@]}" -o "Dir::Cache::archives=$APT/dl" download "$package" >/dev/null 2>&1 ) ||
-      say "  could not fetch $package"
+      say "  could not fetch $package — check the network"
   done
   for deb in "$APT/dl"/*.deb; do
     [ -e "$deb" ] || continue
@@ -185,30 +191,23 @@ done
 
 left=$(missing_libs "$CHROME")
 if [ -n "$left" ]; then
-  say "still missing:$(printf ' %s' $left)"
+  say "still missing:$(printf ' %s' $left) — install those packages with apt as root, then run npm run browser:setup again"
   exit 1
 fi
-say "shared libraries: satisfied from $LIBS"
+say "shared libraries: ready in $LIBS"
 
 # Chromium needs one real font before it will accept keystrokes past the first,
 # and fontconfig needs a config file that points at it (this container ships
 # neither /usr/share/fonts nor fc-cache).
-FONTS=$LIBS/usr/share/fonts
-FONTS_CONF=$BASE/fonts.conf
-if [ -f "$FONTS_CONF" ] && [ -n "$(find "$FONTS" -name '*.ttf' -print -quit 2>/dev/null)" ]; then
-  say "fonts: already satisfied from $FONTS"
-  exit 0
-fi
-say "fetching fonts (without one Chromium drops all keystrokes after the first)…"
-( cd "$APT/dl" && apt-get "${APT_OPTS[@]}" -o "Dir::Cache::archives=$APT/dl" download fonts-dejavu-core >/dev/null 2>&1 ) ||
-  { say "could not fetch fonts-dejavu-core — is the network reachable?"; exit 1; }
-for deb in "$APT/dl"/*.deb; do
-  [ -e "$deb" ] || continue
-  dpkg-deb -x "$deb" "$LIBS" 2>/dev/null
-done
-[ -n "$(find "$FONTS" -name '*.ttf' -print -quit 2>/dev/null)" ] || { say "no font files landed in $FONTS"; exit 1; }
-mkdir -p "$BASE/font-cache" || exit 1
-cat >"$FONTS_CONF" <<EOF
+if ! have_fonts; then
+  say "fetching a font (without one Chromium drops every keystroke but the first)…"
+  ( cd "$APT/dl" && apt-get "${APT_OPTS[@]}" -o "Dir::Cache::archives=$APT/dl" download fonts-dejavu-core >/dev/null 2>&1 ) ||
+    { say "could not fetch fonts-dejavu-core — check the network, then run npm run browser:setup again"; exit 1; }
+  for deb in "$APT/dl/fonts-dejavu-core_"*.deb; do
+    dpkg-deb -x "$deb" "$LIBS" 2>/dev/null
+  done
+  mkdir -p "$BASE/font-cache" || exit 1
+  cat >"$FONTS_CONF" <<EOF
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
@@ -216,4 +215,6 @@ cat >"$FONTS_CONF" <<EOF
   <cachedir>$BASE/font-cache</cachedir>
 </fontconfig>
 EOF
-say "fonts: satisfied from $FONTS (config: $FONTS_CONF)"
+  have_fonts || { say "no font file arrived in $FONTS — check the network, then run npm run browser:setup again"; exit 1; }
+fi
+say "font: ready in $FONTS"

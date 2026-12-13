@@ -60,19 +60,19 @@ listening_pid() {
 }
 
 run_tab_check() {
-  if [ ! -d "$ROOT/.browser/browsers" ] || [ ! -f "$ROOT/.browser/fonts.conf" ]; then
-    say "browser or fonts missing — provisioning them (first run only, see $LOG)"
-    ( cd "$ROOT" && npm run --silent browser:setup >>"$LOG" 2>&1 ) || say "browser setup failed; the check will say why"
-  fi
+  # browser:setup is cheap to repeat: it exits at once when the browser, its
+  # libraries and its font are in .browser/.
+  ( cd "$ROOT" && npm run --silent browser:setup >>"$LOG" 2>&1 ) ||
+    say "browser:setup did not finish — run npm run browser:setup by hand to see why, then start the watcher again"
   say "proving the editor: real suggestion, then one Tab"
   ( cd "$ROOT" && OUT_DIR="$STATE_DIR/tab-check" npm run --silent check:tab >>"$LOG" 2>&1 )
   local code=$?
   if [ "$code" -eq 0 ]; then
     say "verified: suggestion shown, one Tab accepted the word"
   elif [ "$code" -eq 2 ]; then
-    say "tab check could not run (no browser or no operator password) — see $STATE_DIR/tab-check/result.json"
+    say "tab check could not run — set TAB_CHECK_PASSWORD and start the watcher again; if the browser is missing, run npm run browser:setup (reason: $STATE_DIR/tab-check/result.json)"
   else
-    say "tab check failed (exit $code) — see $STATE_DIR/tab-check/result.json"
+    say "tab check failed — the reason and the next step are above in this log (details: $STATE_DIR/tab-check/result.json)"
   fi
   return "$code"
 }
@@ -122,5 +122,5 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   fi
   sleep 2
 done
-say "timed out without new credentials"
+say "timed out after ${TIMEOUT}s with no new key — start the watcher again when the CLI is ready to write one"
 exit 1

@@ -11,9 +11,10 @@ import type { Browser, Page } from "playwright";
  *   npm run check:tab
  *   ORIGIN=http://localhost:3000 TAB_CHECK_PASSWORD=… npm run check:tab
  *
- * Exit 0 means both halves were observed. Exit 1 means they were not (the reason
- * and the last stage reachable are in result.json). Exit 2 means the check could
- * not run at all — no browser, or a console with no operator and no password.
+ * Exit 0 means both halves were observed. Exit 1 means they were not. Exit 2
+ * means the check could not run at all — no browser, or a console with no
+ * operator and no password. Every failure prints the reason, the next step and
+ * the path of result.json.
  *
  * Everything it needs lives under .browser/ and .tab-check/ (both gitignored);
  * no /tmp fixture and no hardcoded browser path.
@@ -23,8 +24,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ORIGIN = (process.env.ORIGIN ?? `http://localhost:${process.env.PORT ?? "3000"}`).replace(/\/+$/, "");
 const OUT_DIR = process.env.OUT_DIR ?? path.join(ROOT, ".tab-check");
 // The SDK's default triggerMode is "space": it asks for a suggestion only after
-// the draft ends in a space, so the text appended here has to end with one.
-const TAIL = process.env.TAB_CHECK_TAIL ?? " I can start on Monday ";
+// the draft ends in a space, so the text typed here has to end with one.
+const TAIL = " I can start on Monday ";
 
 // Point Playwright and the dynamic loader at the provisioned browser (see
 // scripts/browser-setup.sh) before anything loads it. Env set here is inherited
@@ -69,7 +70,6 @@ const result: Result = { at: new Date().toISOString(), origin: ORIGIN, ok: false
 
 function write(extra: Partial<Result>): void {
   Object.assign(result, extra);
-  result.at = result.at || new Date().toISOString();
   try {
     fs.mkdirSync(OUT_DIR, { recursive: true });
     fs.writeFileSync(path.join(OUT_DIR, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
@@ -81,6 +81,7 @@ function write(extra: Partial<Result>): void {
 function stop(code: number, extra: Partial<Result>): never {
   write(extra);
   console.log(`${code === 0 ? "PASS" : code === 2 ? "SKIP" : "FAIL"}  ${result.stage}: ${result.error ?? result.ghost ?? ""}`);
+  if (result.hint) console.log(`next: ${result.hint}`);
   console.log(`result: ${path.join(OUT_DIR, "result.json")}`);
   process.exit(code);
 }
@@ -116,11 +117,15 @@ async function signIn(page: Page): Promise<void> {
     stop(2, {
       stage: "sign-in",
       error: "the console has no operator session and TAB_CHECK_PASSWORD is not set",
-      hint: "sign in once in a browser, or rerun with TAB_CHECK_PASSWORD=<12+ characters> to create/use an operator",
+      hint: "rerun as TAB_CHECK_PASSWORD='<at least 12 characters>' npm run check:tab (it creates the operator on first run, or logs in to the existing one)",
     });
   }
   if (password.length < 12) {
-    stop(2, { stage: "sign-in", error: "TAB_CHECK_PASSWORD must be at least 12 characters" });
+    stop(2, {
+      stage: "sign-in",
+      error: "TAB_CHECK_PASSWORD must be at least 12 characters",
+      hint: "use a longer password in TAB_CHECK_PASSWORD and rerun",
+    });
   }
 
   const url = session.initialized ? "/api/auth/login" : "/api/auth/setup";
@@ -129,7 +134,7 @@ async function signIn(page: Page): Promise<void> {
     stop(2, {
       stage: "sign-in",
       error: `${url} answered ${status}: ${String(data.error ?? "unknown error")}`,
-      hint: "if the operator already exists, TAB_CHECK_PASSWORD must be its password",
+      hint: "if the operator already exists, TAB_CHECK_PASSWORD must be its password; otherwise delete data/auth.json to start first-run again",
     });
   }
 }
@@ -142,7 +147,7 @@ async function main(): Promise<void> {
     stop(2, {
       stage: "browser",
       error: "playwright is not installed",
-      hint: "npm install, then npm run browser:setup",
+      hint: "run npm install, then npm run browser:setup, then npm run check:tab",
     });
   }
 
@@ -157,7 +162,7 @@ async function main(): Promise<void> {
     stop(2, {
       stage: "browser",
       error: err instanceof Error ? err.message.split("\n")[0] : "chromium failed to start",
-      hint: "run npm run browser:setup (it also provisions the shared libraries)",
+      hint: "run npm run browser:setup (it installs the browser, its shared libraries and a font), then npm run check:tab",
     });
   }
 
@@ -209,7 +214,7 @@ async function main(): Promise<void> {
       stop(1, {
         stage: "editor",
         error: "no opportunity on this console has an outreach draft to type into",
-        hint: "run the scout and the agent chain so a draft exists, then rerun",
+        hint: "in the console, run the chain on an opportunity so it gets an outreach draft, then rerun npm run check:tab",
       });
     }
 
@@ -223,7 +228,13 @@ async function main(): Promise<void> {
       const area = el as HTMLTextAreaElement;
       return area.selectionStart === area.value.length && area.selectionEnd === area.value.length;
     });
-    if (!caretAtEnd) stop(1, { stage: "type", error: "could not move the caret to the end of the draft" });
+    if (!caretAtEnd) {
+      stop(1, {
+        stage: "type",
+        error: "the caret is not at the end of the draft after Control+End",
+        hint: "check the editor in a browser: if the draft does not end in a space, set a draft that does, then rerun npm run check:tab",
+      });
+    }
 
     // Type the trigger one key at a time, like a person does. The caret must
     // stay at the end of the draft: the SDK only asks for a suggestion when the
@@ -235,21 +246,29 @@ async function main(): Promise<void> {
       stop(1, {
         stage: "type",
         error: `typed text did not land: expected ${before.length + TAIL.length} characters, got ${typed.length}`,
-        hint: "missing characters mean the browser has no font — run npm run browser:setup, then rerun",
+        hint: "missing characters mean Chromium has no font: run npm run browser:setup, then npm run check:tab",
         before: before.length,
         typed: typed.length,
       });
     }
 
     result.stage = "suggestion";
-    await page.waitForFunction(
-      () => {
-        const el = document.querySelector("[data-typeahead-suggestion]");
-        return !!el && (el.textContent ?? "").trim().length > 0;
-      },
-      undefined,
-      { timeout: 30_000 },
-    );
+    try {
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector("[data-typeahead-suggestion]");
+          return !!el && (el.textContent ?? "").trim().length > 0;
+        },
+        undefined,
+        { timeout: 30_000 },
+      );
+    } catch {
+      stop(1, {
+        stage: "suggestion",
+        error: "the editor showed no suggestion after the trigger was typed",
+        hint: "check that .env holds AUTOCOMPLETE_API_KEY and AUTOCOMPLETE_WEBSITE_ORIGIN=http://localhost:3000, then restart the console and rerun npm run check:tab",
+      });
+    }
 
     const ghost = ((await page.locator("[data-typeahead-suggestion]").first().textContent()) ?? "").trim();
     const mid = await box.inputValue();
@@ -280,9 +299,23 @@ async function main(): Promise<void> {
     const accepted = after.length > mid.length ? after.slice(mid.length) : "";
     const grew = after.length > mid.length && after.startsWith(mid);
 
+    if (!grew || !accepted) {
+      stop(1, {
+        stage: "tab",
+        ghost,
+        before: before.length,
+        typed: typed.length,
+        after: after.length,
+        screenshots: shots,
+        upstream: observed,
+        error: `a suggestion was shown ("${ghost}") but one Tab appended nothing to the draft`,
+        hint: "click into the draft textarea in a browser and press Tab by hand: if that works, rerun npm run check:tab; if it does not, the SDK's Tab handler or the console is at fault",
+      });
+    }
+
     write({
-      stage: grew ? "done" : "tab",
-      ok: grew && accepted.length > 0,
+      stage: "done",
+      ok: true,
       ghost,
       before: before.length,
       typed: typed.length,
@@ -290,15 +323,7 @@ async function main(): Promise<void> {
       accepted,
       screenshots: shots,
       upstream: observed,
-      ...(grew ? {} : { error: "Tab did not append anything to the draft" }),
     });
-
-    if (!result.ok) {
-      console.log(`FAIL  ghost "${ghost}" but Tab did not append to the draft`);
-      console.log(`result: ${path.join(OUT_DIR, "result.json")}`);
-      process.exitCode = 1;
-      return;
-    }
 
     console.log(`PASS  suggestion "${ghost}"`);
     console.log(`PASS  one Tab appended ${JSON.stringify(accepted)} (${mid.length} → ${after.length} chars)`);
