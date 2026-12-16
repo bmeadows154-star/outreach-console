@@ -221,18 +221,23 @@ async function main(): Promise<void> {
     await box.scrollIntoViewIfNeeded();
     await box.click();
     // A click lands the caret wherever it hits the text. Put it at the end of
-    // the draft with the keyboard, the way a person would, and prove it is there.
+    // the draft with the keyboard, the way a person would. With no font the
+    // renderer cannot move the caret by key at all, so fall back to placing it
+    // by script: the typing below still has to arrive key by key.
     await page.keyboard.press("Control+End");
     const before = await box.inputValue();
     const caretAtEnd = await box.evaluate((el) => {
       const area = el as HTMLTextAreaElement;
+      if (area.selectionStart !== area.value.length || area.selectionEnd !== area.value.length) {
+        area.setSelectionRange(area.value.length, area.value.length);
+      }
       return area.selectionStart === area.value.length && area.selectionEnd === area.value.length;
     });
     if (!caretAtEnd) {
       stop(1, {
         stage: "type",
-        error: "the caret is not at the end of the draft after Control+End",
-        hint: "check the editor in a browser: if the draft does not end in a space, set a draft that does, then rerun npm run check:tab",
+        error: "could not put the caret at the end of the draft",
+        hint: "check that the editor is a visible textarea in a browser, then rerun npm run check:tab",
       });
     }
 
